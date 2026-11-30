@@ -16,7 +16,7 @@ namespace Mako.Tests;
 [TestClass]
 public static class TestSettings
 {
-    public static string RefreshToken => throw new NotImplementedException();
+    public static string? RefreshToken => Environment.GetEnvironmentVariable("MAKO_TEST_REFRESH_TOKEN");
 
     public static string? Cookie => null;
 

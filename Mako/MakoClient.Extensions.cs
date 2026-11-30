@@ -1,7 +1,9 @@
 // Copyright (c) Mako.
 // Licensed under the MIT License.
 
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -241,6 +243,42 @@ public partial class MakoClient
     #region Misaki
 
     async Task<IArtworkInfo> IGetArtworkService.GetArtworkAsync(string id, CancellationToken token) => await GetIllustrationFromIdAsync(long.Parse(id), token).ConfigureAwait(false);
+
+    async ValueTask<ArtworkPage> IGetArtworkService.GetPageAsync(
+        IPagedArtwork artwork,
+        int pageIndex,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (artwork is not Illustration illustration)
+            throw new ArgumentException("Expected a Pixiv illustration.", nameof(artwork));
+        var page = illustration.GetPage(pageIndex);
+        if (page.IsPicGif)
+        {
+            var metadata = page.UgoiraMetadata
+                ?? await page.LoadUgoiraMetadataAsync(this, token).ConfigureAwait(false);
+            return page.CreateAnimationPage(metadata);
+        }
+        var thumbnails = ((IArtworkInfo) page).Thumbnails;
+        var original = Uri.TryCreate(page.OriginalSingleUrl, UriKind.Absolute, out var uri)
+            ? new FileSource(page, uri)
+            : null;
+        var display = thumbnails.PickMax() ?? original ?? thumbnails.First();
+        if (original?.Uri == display.Uri)
+        {
+            display = original;
+            original = null;
+        }
+        return new ArtworkPage(display, original)
+        {
+            Previews =
+            [
+                ..thumbnails
+                    .Where(source => source.Uri != display.Uri && source.Uri != original?.Uri)
+                    .DistinctBy(source => source.Uri)
+            ]
+        };
+    }
 
     async Task<bool> IPostFavoriteService.PostFavoriteAsync(string id, bool favorite, CancellationToken token)
     {

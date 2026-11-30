@@ -45,10 +45,10 @@ public partial record Novel : WorkBase, IWorkEntry
     public Uri AppUri => field ??= new($"pixeval://novel/{Id}");
 
     [JsonIgnore]
-    IPreloadableList<IUser> IArtworkInfo.Authors => [User];
+    IReadOnlyList<IUser> IArtworkInfo.Authors => [User];
 
     [JsonIgnore]
-    IPreloadableList<IUser> IArtworkInfo.Uploaders => [];
+    IReadOnlyList<IUser> IArtworkInfo.Uploaders => [];
 
     [JsonIgnore]
     SafeRating IArtworkInfo.SafeRating => XRestrict switch
@@ -64,12 +64,12 @@ public partial record Novel : WorkBase, IWorkEntry
 
     [field: AllowNull, MaybeNull]
     [JsonIgnore]
-    IReadOnlyCollection<IImageFrame> IArtworkInfo.Thumbnails => field ??=
+    IReadOnlyCollection<FileSource> IArtworkInfo.Thumbnails => field ??=
     [
-        new ImageFrame(new ImageSize(128 / 2, 128)) { ImageUri = new(ThumbnailUrls.SquareMedium) },
-        new ImageFrame(new ImageSize(352 / 2, 352)) { ImageUri = new(ThumbnailUrls.Medium) },
-        new ImageFrame(new ImageSize(480 / 2, 480)) { ImageUri = new(ThumbnailUrls.Large) },
-        new ImageFrame(new ImageSize(1200 / 2, 1200)) { ImageUri = new(ThumbnailUrls.NotCropped) }
+        new FileSource(new ImageSize(128 / 2, 128), new Uri(ThumbnailUrls.SquareMedium)),
+        new FileSource(new ImageSize(352 / 2, 352), new Uri(ThumbnailUrls.Medium)),
+        new FileSource(new ImageSize(480 / 2, 480), new Uri(ThumbnailUrls.Large)),
+        new FileSource(new ImageSize(1200 / 2, 1200), new Uri(ThumbnailUrls.NotCropped))
     ];
 
     [JsonIgnore]

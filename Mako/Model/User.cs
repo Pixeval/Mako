@@ -115,9 +115,9 @@ public abstract record UserBasicInfo : IUser, IIdEntry
 
     string IUser.Description => "";
 
-    IReadOnlyCollection<IImageFrame> IUser.Avatar =>
+    IReadOnlyCollection<FileSource> IUser.Avatar =>
     [
-        new ImageFrame(new ImageSize(170, 170)) { ImageUri = new(AvatarUrl) }
+        new FileSource(new ImageSize(170, 170), new Uri(AvatarUrl))
     ];
 
     IReadOnlyDictionary<string, Uri> IUser.ContactInformation { get; } = new Dictionary<string, Uri>();

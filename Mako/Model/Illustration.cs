@@ -18,7 +18,7 @@ namespace Mako.Model;
 
 // ReSharper disable UnusedAutoPropertyAccessor.Global
 [Factory]
-public partial record Illustration : WorkBase, IWorkEntry, ISingleImage, ISingleAnimatedImage, IImageSet
+public partial record Illustration : WorkBase, IWorkEntry, IPagedArtwork
 {
     [JsonPropertyName("type")]
     public required IllustrationType Type { get; set; }
@@ -98,10 +98,10 @@ public partial record Illustration : WorkBase, IWorkEntry, ISingleImage, ISingle
     public Uri AppUri => field ??= new($"pixeval://illust/{Id}");
 
     [JsonIgnore]
-    IPreloadableList<IUser> IArtworkInfo.Authors => [User];
+    IReadOnlyList<IUser> IArtworkInfo.Authors => [User];
 
     [JsonIgnore]
-    IPreloadableList<IUser> IArtworkInfo.Uploaders => [];
+    IReadOnlyList<IUser> IArtworkInfo.Uploaders => [];
 
     [JsonIgnore]
     SafeRating IArtworkInfo.SafeRating => XRestrict switch
@@ -122,17 +122,17 @@ public partial record Illustration : WorkBase, IWorkEntry, ISingleImage, ISingle
     ILookup<ITagCategory, ITag> IArtworkInfo.Tags => Tags.ToLookup(_ => ITagCategory.Empty, ITag (t) => t);
 
     [JsonIgnore]
-    IReadOnlyCollection<IImageFrame> IArtworkInfo.Thumbnails =>
+    IReadOnlyCollection<FileSource> IArtworkInfo.Thumbnails =>
     [
-        new ImageFrame(GetImageSize(ThumbnailSize.C540X540Q70)) { ImageUri = new(ThumbnailUrls.Medium) },
-        new ImageFrame(GetImageSize(ThumbnailSize.C600X1200Q90)) { ImageUri = new(ThumbnailUrls.Large) },
-        new ImageFrame(GetImageSize(ThumbnailSize.C)) { ImageUri = new(ThumbnailUrls.NotCropped) },
+        new FileSource(GetImageSize(ThumbnailSize.C540X540Q70), new Uri(ThumbnailUrls.Medium)),
+        new FileSource(GetImageSize(ThumbnailSize.C600X1200Q90), new Uri(ThumbnailUrls.Large)),
+        new FileSource(GetImageSize(ThumbnailSize.C), new Uri(ThumbnailUrls.NotCropped)),
     ];
 
     private IImageSize GetImageSize(ThumbnailSize value)
     {
         var fieldInfo = typeof(ThumbnailSize).GetField(value.ToString());
-        if (fieldInfo?.GetCustomAttribute<ImageFrame.SizeAttribute>() is not
+        if (fieldInfo?.GetCustomAttribute<SizeAttribute>() is not
             { Width: var width, Height: var height })
             throw new NotSupportedException(value.ToString());
         return IImageSize.Uniform(this, width, height);
@@ -145,58 +145,59 @@ public partial record Illustration : WorkBase, IWorkEntry, ISingleImage, ISingle
     /// TODO: 也许可以给图集里的一页单独一个枚举？
     /// </summary>
     [JsonIgnore]
-    public ImageType ImageType => IsPicSet
-        ? ImageType.ImageSet
-        : IsPicGif
-            ? ImageType.SingleAnimatedImage
-            : ImageType.SingleImage;
+    public ImageType ImageType => IsPicGif
+        ? ImageType.SingleAnimatedImage
+        : IsPicSet ? ImageType.ImageSet : ImageType.SingleImage;
+
+    int IPagedArtwork.PageCount => IsPicGif ? 1 : PageCount;
 
     [JsonIgnore]
     public bool IsAiGenerated => AiType is AiType.AiGenerated;
 
-    [JsonIgnore]
-    ulong IImageFrame.ByteSize => 0;
+    /// <summary>
+    /// Gets the zero-based page from the metadata already returned by Pixiv.
+    /// </summary>
+    public Illustration GetPage(int pageIndex)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(pageIndex);
+        var pageCount = ((IPagedArtwork) this).PageCount;
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(pageIndex, pageCount);
+        if (pageCount is 1 || pageIndex == SetIndex)
+            return this;
+        var urls = MetaPages[pageIndex].ImageUrls;
+        return this with
+        {
+            MetaSinglePage = new MetaSinglePage
+            {
+                OriginalImageUrl = urls.Original
+            },
+            ThumbnailUrls = urls,
+            SetIndex = pageIndex
+        };
+    }
 
-    [JsonIgnore]
-    Uri IImageFrame.ImageUri => new(OriginalSingleUrl!);
-
-    [JsonIgnore]
-    public SingleAnimatedImageType PreferredAnimatedImageType => SingleAnimatedImageType.MultiFiles;
-
-    [JsonIgnore]
-    public Uri? SingleImageUri => null;
-
-    [JsonIgnore]
-    public IPreloadableList<int>? ZipImageDelays => null;
-
-    [field: AllowNull, MaybeNull]
-    [JsonIgnore]
-    public IPreloadableList<(Uri, int)> MultiImageUris => field ??=
-        PreloadableList.ToPreloadableList<(Uri, int), UgoiraMetadata>(
-            UgoiraMetadata,
-            GetUgoiraMetadataAsync,
-            ugoiraMetadata => ugoiraMetadata.GetUgoiraOriginalUrlsAndMsDelays(OriginalSingleUrl!));
-
-    [field: AllowNull, MaybeNull]
-    [JsonIgnore]
-    public IPreloadableList<IAnimatedImageFrame> AnimatedThumbnails => field ??=
-        PreloadableList.ToPreloadableList<IAnimatedImageFrame, UgoiraMetadata>(
-            UgoiraMetadata,
-            GetUgoiraMetadataAsync,
-            ugoiraMetadata =>
-            [
-                new AnimatedImageFrame(GetImageSize(ThumbnailSize.C540X540Q70),
-                    new Uri(ugoiraMetadata.MediumUrl),
-                    [.. ugoiraMetadata.Delays]),
-                new AnimatedImageFrame(GetImageSize(ThumbnailSize.C600X1200Q90),
-                    new Uri(ugoiraMetadata.LargeUrl),
-                    [.. ugoiraMetadata.Delays]),
-            ]);
-
-    private Task<UgoiraMetadata> GetUgoiraMetadataAsync(IMisakiService service) =>
-        service is MakoClient client
-            ? LoadUgoiraMetadataAsync(client)
-            : throw new InvalidOperationException("Invalid service");
+    internal ArtworkPage CreateAnimationPage(UgoiraMetadata metadata)
+    {
+        var display = new ZipFrameSource(
+            IImageSize.Uniform(this, 1920, 1080),
+            new Uri(metadata.LargeUrl),
+            metadata.Delays);
+        var original = OriginalSingleUrl is { } url
+            ? new FrameSequenceSource(this, metadata.GetUgoiraOriginalUrlsAndMsDelays(url))
+            : null;
+        return new ArtworkPage(display, original)
+        {
+            Previews = metadata.MediumUrl == metadata.LargeUrl
+                ? []
+                :
+                [
+                    new ZipFrameSource(
+                        IImageSize.Uniform(this, 600),
+                        new Uri(metadata.MediumUrl),
+                        metadata.Delays)
+                ]
+        };
+    }
 
     public async Task<UgoiraMetadata> LoadUgoiraMetadataAsync(MakoClient client, CancellationToken token = default)
     {
@@ -204,23 +205,6 @@ public partial record Illustration : WorkBase, IWorkEntry, ISingleImage, ISingle
             throw new InvalidOperationException("Not Ugoira");
         return UgoiraMetadata ??= await client.GetUgoiraMetadataAsync(Id, token).ConfigureAwait(false);
     }
-
-    [field: AllowNull, MaybeNull]
-    [JsonIgnore]
-    IPreloadableList<ISingleImage> IImageSet.Pages => field ??=
-    [
-        ..PageCount <= 1
-            ? [this]
-            // The API result of manga (a work with multiple illustrations) is a single Illustration object
-            // that only differs from the illustrations of a single work on the MetaPages property, this property
-            // contains the download urls of the manga
-            : MetaPages.Select((m, i) => this with
-            {
-                MetaSinglePage = new() { OriginalImageUrl = m.ImageUrls.Original },
-                ThumbnailUrls = m.ImageUrls,
-                SetIndex = i
-            })
-    ];
 
     public string Serialize() => JsonSerializer.Serialize(this, MakoJsonSerializerContext.Default.Illustration);
 
@@ -231,111 +215,119 @@ public partial record Illustration : WorkBase, IWorkEntry, ISingleImage, ISingle
 
     #endregion
 
+    [AttributeUsage(AttributeTargets.Field)]
+    private sealed class SizeAttribute(int width, int height) : Attribute
+    {
+        public int Width { get; } = width;
+
+        public int Height { get; } = height;
+    }
+
     public enum ThumbnailSize
     {
         /// <summary>
         /// (official square_medium) standard square
         /// </summary>
         [JsonStringEnumMemberName("c/360x360_70/")]
-        [ImageFrame.Size(360, 360)]
+        [Size(360, 360)]
         C360X360Q70,
 
         /// <summary>
         /// (official medium) standard square
         /// </summary>
         [JsonStringEnumMemberName("c/540x540_70/")]
-        [ImageFrame.Size(540, 540)]
+        [Size(540, 540)]
         C540X540Q70,
 
         /// <summary>
         /// (official large) standard
         /// </summary>
         [JsonStringEnumMemberName("c/600x1200_90/")]
-        [ImageFrame.Size(600, 1200)]
+        [Size(600, 1200)]
         C600X1200Q90,
 
         /// <summary>
         /// standard square
         /// </summary>
         [JsonStringEnumMemberName("c/100x100/")]
-        [ImageFrame.Size(100, 100)]
+        [Size(100, 100)]
         C100X100,
 
         /// <summary>
         /// standard square
         /// </summary>
         [JsonStringEnumMemberName("c/128x128/")]
-        [ImageFrame.Size(128, 128)]
+        [Size(128, 128)]
         C128X128,
 
         /// <summary>
         /// standard square
         /// </summary>
         [JsonStringEnumMemberName("c/150x150/")]
-        [ImageFrame.Size(150, 150)]
+        [Size(150, 150)]
         C150X150,
 
         /// <summary>
         /// standard square
         /// </summary>
         [JsonStringEnumMemberName("c/240x240/")]
-        [ImageFrame.Size(240, 240)]
+        [Size(240, 240)]
         C240X240,
 
         /// <summary>
         /// standard
         /// </summary>
         [JsonStringEnumMemberName("c/240x480/")]
-        [ImageFrame.Size(240, 480)]
+        [Size(240, 480)]
         C240X480,
 
         /// <summary>
         /// square
         /// </summary>
         [JsonStringEnumMemberName("c/250x250_80_a2/")]
-        [ImageFrame.Size(250, 250)]
+        [Size(250, 250)]
         C250X250Q80A2,
 
         /// <summary>
         /// standard square
         /// </summary>
         [JsonStringEnumMemberName("c/260x260_80/")]
-        [ImageFrame.Size(260, 260)]
+        [Size(260, 260)]
         C260X260Q80,
 
         /// <summary>
         /// square
         /// </summary>
         [JsonStringEnumMemberName("c/288x288_80_a2/")]
-        [ImageFrame.Size(288, 288)]
+        [Size(288, 288)]
         C288X288Q80A2,
 
         /// <summary>
         /// standard
         /// </summary>
         [JsonStringEnumMemberName("c/400x250_80/")]
-        [ImageFrame.Size(400, 250)]
+        [Size(400, 250)]
         C400X250Q80,
 
         /// <summary>
         /// standard
         /// </summary>
         [JsonStringEnumMemberName("c/600x600/")]
-        [ImageFrame.Size(600, 600)]
+        [Size(600, 600)]
         C600X600,
 
         /// <summary>
         /// standard
         /// </summary>
         [JsonStringEnumMemberName("c/768x1200_80/")]
-        [ImageFrame.Size(768, 1200)]
+        [Size(768, 1200)]
         C768X1200Q80,
 
         /// <summary>
         /// standard square (1200x1200)
         /// </summary>
         [JsonStringEnumMemberName("")]
-        [ImageFrame.Size(1200, 1200)]
+        [Size(1200, 1200)]
         C
 
         /*
@@ -343,35 +335,35 @@ public partial record Illustration : WorkBase, IWorkEntry, ISingleImage, ISingle
         /// crop
         /// </summary>
         [JsonStringEnumMemberName("c/300x200_a2/")]
-        [ImageFrame.Size(300, 200)]
+        [Size(300, 200)]
         C300X200A2,
 
         /// <summary>
         /// standard square webp
         /// </summary>
         [JsonStringEnumMemberName("c/360x360_10_webp/")]
-        [ImageFrame.Size(360, 360)]
+        [Size(360, 360)]
         C360X360Q10Webp,
 
         /// <summary>
         /// standard square webp
         /// </summary>
         [JsonStringEnumMemberName("c/540x540_10_webp/")]
-        [ImageFrame.Size(540, 540)]
+        [Size(540, 540)]
         C540X540Q10Webp,
 
         /// <summary>
         /// standard webp (square gives 600x600)
         /// </summary>
         [JsonStringEnumMemberName("c/600x1200_90_webp/")]
-        [ImageFrame.Size(600, 600)]
+        [Size(600, 600)]
         C600X1200Q90Webp,
 
         /// <summary>
         /// crop webp
         /// </summary>
         [JsonStringEnumMemberName("c/1080x600_10_a2_u1_webp/")]
-        [ImageFrame.Size(1080, 600)]
+        [Size(1080, 600)]
         C1080X600Q10A2U1Webp
         */
     }
