@@ -7,10 +7,12 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Mako.Tests;
 
 [TestClass]
+[TestCategory("Integration")]
+[MemberCondition(typeof(TestSettings), nameof(TestSettings.HasRefreshToken))]
 public sealed class AppEndPointTest
 {
     [TestMethod]
-    [DataRow(144968140)]
+    [DataRow(144968140L)]
     public async Task TestGetIllustrationAsync(long id)
     {
         var result = await TestSettings.Client.GetIllustrationFromIdAsync(id);
@@ -18,23 +20,18 @@ public sealed class AppEndPointTest
     }
 
     [TestMethod]
-    [DataRow(21793115)]
-    public async Task TestGetNovelAsync(long id)
+    [DataRow(21793115L)]
+    public async Task TestGetNovelAndContentAsync(long id)
     {
-        var result = await TestSettings.Client.GetNovelFromIdAsync(id);
-        Assert.AreEqual(id, result.Id);
+        var novel = await TestSettings.Client.GetNovelFromIdAsync(id);
+        var content = await TestSettings.Client.GetNovelContentAsync(id);
+
+        Assert.AreEqual(id, novel.Id);
+        Assert.AreEqual(novel.Id, content.Id);
     }
 
     [TestMethod]
-    [DataRow(21793115)]
-    public async Task TestGetNovelContentAsync(long id)
-    {
-        var result = await TestSettings.Client.GetNovelContentAsync(id);
-        Assert.AreEqual(id, result.Id);
-    }
-
-    [TestMethod]
-    [DataRow(142475530)]
+    [DataRow(142475530L)]
     public async Task TestGetUgoiraMetadataAsync(long id)
     {
         var result = await TestSettings.Client.GetUgoiraMetadataAsync(id);
